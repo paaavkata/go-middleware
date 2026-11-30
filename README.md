@@ -1,8 +1,11 @@
 # Go HTTP Middleware Library
 
-A shared library of `labstack/echo/v4` middleware components. Pkg `gomiddleware`.
+A shared library of `labstack/echo/v4` middleware components.
 
-Imported by every Go HTTP service on the platform (current tag v0.5.2; each service pins its own version in `go.mod`). The subpackages carry the shared request trust model: `appid` (X-App-Id), `clientip` (gateway-stamped client IP), `internalauth` (X-Internal-Token caller classes) and `identity` (gateway-signed identity and service principals, `GATEWAY_IDENTITY_MODE`). The full model is described in workspace `docs/INTERNAL_TRUST_MODEL.md`.
+- Import path: `github.com/paaavkata/go-middleware` (package `gomiddleware`).
+- Latest tag and consumers: see [../README.md](../README.md); each service pins its own version in `go.mod`.
+
+Imported by the Go HTTP services on the platform. The subpackages carry the shared request trust model: `appid` (X-App-Id), `clientip` (gateway-stamped client IP), `internalauth` (X-Internal-Token caller classes) and `identity` (gateway-signed identity and service principals, `GATEWAY_IDENTITY_MODE`). The full model is described in workspace `docs/INTERNAL_TRUST_MODEL.md`.
 
 ## Features
 
@@ -117,8 +120,9 @@ stamp the caller's own class secret from `INTERNAL_TOKEN` (first value of a comm
 
 Secrets are SealedSecrets `internal-auth` per namespace (keys = class names) in
 `infra/infra-gitops/platform/`; the gateway class lives only in `gateway-internal-auth` in `infra`
-for Traefik and in the verifier namespaces. Phase 7 replaces the implementation behind
-`Require`/`CallerClass` with gateway-signed identity and client-credentials tokens; call sites stay.
+for Traefik and in the verifier namespaces. The `identity` subpackage below (gateway-signed
+identity and client-credentials tokens) runs next to it. The current mode of each mechanism per
+environment is in workspace `docs/INTERNAL_TRUST_MODEL.md` ("Current modes").
 
 ## `identity` subpackage: gateway-signed identity and service principals
 
