@@ -213,7 +213,7 @@ func (h *Handler) ListScans(c echo.Context) error {
 	} else if f.UserID != "" {
 		owner = f.UserID // own: ignore any owner filter in the query
 	}
-	rows, err := h.store.ListScans(c.Request().Context(), appid.From(c), owner)
+	rows, err := h.store.ListScans(c.Request().Context(), appid.AppID(c), owner)
 	...
 }
 ```
