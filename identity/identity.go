@@ -208,9 +208,12 @@ func Caller(c echo.Context) CallerKind {
 }
 
 // Scope returns the caller's scope from X-Auth-Scope (rewritten from the signed
-// claim in enforce mode). A service principal without the header gets any;
+// claim in enforce mode). A bridge caller always gets any; a service principal without the header gets any;
 // everyone else, and any unknown value, gets own.
 func Scope(c echo.Context) ScopeKind {
+	if From(c).Kind == KindBridge {
+		return ScopeAny
+	}
 	v := c.Request().Header.Get(hScope)
 	if v == "" && Caller(c) == CallerService {
 		return ScopeAny

@@ -195,7 +195,7 @@ func (m *verifier) handle(next echo.HandlerFunc) echo.HandlerFunc {
 
 // principal applies the service-principal rules: never admin, no X-Is-Admin,
 // X-App-Id only within the tenant tags; X-User-Id and X-Auth-Scope are kept as
-// sent (a principal may act for a user), the other user headers are deleted. Shadow mode logs the
+// sent for service principal tokens (bridge callers lose both), the other user headers are deleted. Shadow mode logs the
 // violations and changes nothing.
 func (m *verifier) principal(c echo.Context, next echo.HandlerFunc, id Identity, result string, extra ...any) error {
 	h := c.Request().Header
@@ -218,9 +218,12 @@ func (m *verifier) principal(c echo.Context, next echo.HandlerFunc, id Identity,
 	}
 	if m.enforce {
 		for _, k := range userHeaders {
-			if k != hUserID {
+			if k != hUserID || id.Kind == KindBridge {
 				h.Del(k)
 			}
+		}
+		if id.Kind == KindBridge {
+			h.Del(hScope)
 		}
 	}
 	return next(c)

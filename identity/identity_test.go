@@ -380,7 +380,7 @@ func TestBridge(t *testing.T) {
 		t.Setenv("INTERNAL_TOKEN_JOBS", "jobs-secret")
 		res, reg := run(t, "GET", "/internal/v1/x", map[string]string{"X-Internal-Token": "jobs-secret", "X-App-Id": "scantinel", "X-User-Id": "5"}, RequireService("internal.call"))
 		if accept == "" {
-			if res.code != 204 || res.id.Kind != KindBridge || res.id.Service != "bridge" || res.hdr.Get("X-User-Id") != "5" || count(reg, "bridge") != 1 {
+			if res.code != 204 || res.id.Kind != KindBridge || res.id.Service != "bridge" || res.hdr.Get("X-User-Id") != "" || count(reg, "bridge") != 1 {
 				t.Fatalf("bridge on: code=%d id=%+v", res.code, res.id)
 			}
 		} else if res.code != 401 || count(reg, "bridge") != 0 {
@@ -544,7 +544,7 @@ func TestScopeHelpers(t *testing.T) {
 	// Bridge caller behaves like a service principal.
 	setKeys(t, "enforce")
 	t.Setenv("INTERNAL_TOKEN_JOBS", "jobs-secret")
-	if k, s, f, code, _ := scopeOf(t, map[string]string{"X-Internal-Token": "jobs-secret"}); code != 204 || k != CallerService || s != ScopeAny || !f.All {
+	if k, s, f, code, h := scopeOf(t, map[string]string{"X-Internal-Token": "jobs-secret", "X-User-Id": "5", "X-Auth-Scope": "own"}); code != 204 || k != CallerService || s != ScopeAny || !f.All || h.Get("X-User-Id") != "" || h.Get("X-Auth-Scope") != "" {
 		t.Fatalf("bridge: %d %s %s %+v", code, k, s, f)
 	}
 }

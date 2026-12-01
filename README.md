@@ -156,7 +156,7 @@ Modes (`GATEWAY_IDENTITY_MODE`):
 |------|-----------|
 | `off` (default) | No-op; bumping the library is inert |
 | `shadow` | Verify, compare the assertion with the plain headers, log `gateway identity result=<..> reason=<..> claim=<..> path=<..>` for anything but agreement, count, always serve unchanged |
-| `enforce` | Valid assertion: rewrite `X-App-Id`, `X-User-Id`, `X-User-Uid`, `X-User-Email`, `X-Is-Admin`, `X-User-Roles`, `X-User-Plan` from the claims (empty claim deletes the header). also `X-Auth-Scope` from the optional `scope` claim (deleted when absent). Service or bridge principal: `X-User-Uid`, `X-User-Email`, `X-Is-Admin`, `X-User-Roles`, `X-User-Plan` deleted, `X-User-Id` and `X-Auth-Scope` kept as sent, `X-Is-Admin` answers 400 `impersonation_header`, `X-App-Id` outside the `tenant.<app>`/`tenant.*` tags answers 403 `tenant_not_allowed`. Nothing valid: 401 `{"status":"error","message":"gateway identity required"}` |
+| `enforce` | Valid assertion: rewrite `X-App-Id`, `X-User-Id`, `X-User-Uid`, `X-User-Email`, `X-Is-Admin`, `X-User-Roles`, `X-User-Plan` from the claims (empty claim deletes the header). also `X-Auth-Scope` from the optional `scope` claim (deleted when absent). Service or bridge principal: `X-User-Uid`, `X-User-Email`, `X-Is-Admin`, `X-User-Roles`, `X-User-Plan` deleted, `X-User-Id` and `X-Auth-Scope` kept as sent for service principal tokens (deleted for bridge callers), `X-Is-Admin` answers 400 `impersonation_header`, `X-App-Id` outside the `tenant.<app>`/`tenant.*` tags answers 403 `tenant_not_allowed`. Nothing valid: 401 `{"status":"error","message":"gateway identity required"}` |
 
 `OPTIONS` always passes. Health and metrics are served by go-server on the metrics port, outside
 Echo, and are never affected. Metric: `gateway_identity_checks_total{service,result}` with result
@@ -199,7 +199,7 @@ The gateway stamps `X-Auth-Scope: own|any` (signed claim `scope`). Shadow and of
 header as sent. `identity.Caller(c)` returns `CallerUser`, `CallerService` (service principal or
 bridge) or `CallerAnonymous`. `identity.Scope(c)` returns `ScopeOwn` or `ScopeAny`: a missing or
 unknown value is `own`, except for a service principal without the header, which is `any`
-(a principal acts for a user by sending `X-User-Id` and `X-Auth-Scope: own`).
+(bridge callers are always `any` with no user; a principal token acts for a user by sending `X-User-Id` and `X-Auth-Scope: own`).
 `identity.OwnerFilter(c)` returns `Filter{All, UserID}`: `All` for scope any, the verified
 `X-User-Id` for own, and an empty filter for an anonymous caller (the service applies its own
 anonymous-subject rules). The scope type is named `ScopeKind` because `Scope` is the function.
