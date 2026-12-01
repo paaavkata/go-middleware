@@ -33,6 +33,7 @@ const (
 	hIsAdmin = "X-Is-Admin"
 	hRoles   = "X-User-Roles"
 	hPlan    = "X-User-Plan"
+	hScope   = "X-Auth-Scope"
 )
 
 var userHeaders = []string{hUserID, hUserUID, hEmail, hIsAdmin, hRoles, hPlan}
@@ -192,8 +193,9 @@ func (m *verifier) handle(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
-// principal applies the service-principal rules: never admin, no user headers,
-// no X-Is-Admin, X-App-Id only within the tenant tags. Shadow mode logs the
+// principal applies the service-principal rules: never admin, no X-Is-Admin,
+// X-App-Id only within the tenant tags; X-User-Id and X-Auth-Scope are kept as
+// sent (a principal may act for a user), the other user headers are deleted. Shadow mode logs the
 // violations and changes nothing.
 func (m *verifier) principal(c echo.Context, next echo.HandlerFunc, id Identity, result string, extra ...any) error {
 	h := c.Request().Header
@@ -216,7 +218,9 @@ func (m *verifier) principal(c echo.Context, next echo.HandlerFunc, id Identity,
 	}
 	if m.enforce {
 		for _, k := range userHeaders {
-			h.Del(k)
+			if k != hUserID {
+				h.Del(k)
+			}
 		}
 	}
 	return next(c)
@@ -238,7 +242,7 @@ func claimHeaders(cl claims) [][2]string {
 		admin = "true"
 	}
 	return [][2]string{{hAppID, cl.AppID}, {hUserID, cl.UserID}, {hUserUID, cl.UserUID}, {hEmail, cl.Email},
-		{hIsAdmin, admin}, {hRoles, strings.Join(cl.Roles, ",")}, {hPlan, cl.Plan}}
+		{hIsAdmin, admin}, {hRoles, strings.Join(cl.Roles, ",")}, {hPlan, cl.Plan}, {hScope, cl.Scope}}
 }
 
 // rewriteHeaders makes the plain headers exactly what the gateway asserted.

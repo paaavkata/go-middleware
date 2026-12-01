@@ -11,6 +11,8 @@
 // This is the single seam that phase 7 (gateway-signed identity, Keycloak
 // client-credentials for pods) re-implements; services keep calling Require
 // and CallerClass.
+//
+// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
 package internalauth
 
 import (

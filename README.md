@@ -156,7 +156,7 @@ Modes (`GATEWAY_IDENTITY_MODE`):
 |------|-----------|
 | `off` (default) | No-op; bumping the library is inert |
 | `shadow` | Verify, compare the assertion with the plain headers, log `gateway identity result=<..> reason=<..> claim=<..> path=<..>` for anything but agreement, count, always serve unchanged |
-| `enforce` | Valid assertion: rewrite `X-App-Id`, `X-User-Id`, `X-User-Uid`, `X-User-Email`, `X-Is-Admin`, `X-User-Roles`, `X-User-Plan` from the claims (empty claim deletes the header). Service or bridge principal: user headers deleted, `X-Is-Admin` answers 400 `impersonation_header`, `X-App-Id` outside the `tenant.<app>`/`tenant.*` tags answers 403 `tenant_not_allowed`. Nothing valid: 401 `{"status":"error","message":"gateway identity required"}` |
+| `enforce` | Valid assertion: rewrite `X-App-Id`, `X-User-Id`, `X-User-Uid`, `X-User-Email`, `X-Is-Admin`, `X-User-Roles`, `X-User-Plan` from the claims (empty claim deletes the header). also `X-Auth-Scope` from the optional `scope` claim (deleted when absent). Service or bridge principal: `X-User-Uid`, `X-User-Email`, `X-Is-Admin`, `X-User-Roles`, `X-User-Plan` deleted, `X-User-Id` and `X-Auth-Scope` kept as sent, `X-Is-Admin` answers 400 `impersonation_header`, `X-App-Id` outside the `tenant.<app>`/`tenant.*` tags answers 403 `tenant_not_allowed`. Nothing valid: 401 `{"status":"error","message":"gateway identity required"}` |
 
 `OPTIONS` always passes. Health and metrics are served by go-server on the metrics port, outside
 Echo, and are never affected. Metric: `gateway_identity_checks_total{service,result}` with result
@@ -192,3 +192,32 @@ client := &http.Client{Transport: &identity.Transport{Base: &internalauth.Transp
 unreachable (logs `service_token_refresh_failed`), and requests at most one token per lifetime.
 `identity.JWKS` (`NewJWKS(url)`, `Key(kid)`) is the realm key cache, also used by
 conversion-status-service.
+
+### Owner scope helpers
+
+The gateway stamps `X-Auth-Scope: own|any` (signed claim `scope`). Shadow and off modes read the
+header as sent. `identity.Caller(c)` returns `CallerUser`, `CallerService` (service principal or
+bridge) or `CallerAnonymous`. `identity.Scope(c)` returns `ScopeOwn` or `ScopeAny`: a missing or
+unknown value is `own`, except for a service principal without the header, which is `any`
+(a principal acts for a user by sending `X-User-Id` and `X-Auth-Scope: own`).
+`identity.OwnerFilter(c)` returns `Filter{All, UserID}`: `All` for scope any, the verified
+`X-User-Id` for own, and an empty filter for an anonymous caller (the service applies its own
+anonymous-subject rules). The scope type is named `ScopeKind` because `Scope` is the function.
+
+```go
+func (h *Handler) ListScans(c echo.Context) error {
+	f := identity.OwnerFilter(c)
+	owner := ""
+	if f.All {
+		owner = c.QueryParam("user_id") // honored under scope any only
+	} else if f.UserID != "" {
+		owner = f.UserID // own: ignore any owner filter in the query
+	}
+	rows, err := h.store.ListScans(c.Request().Context(), appid.From(c), owner)
+	...
+}
+```
+
+Deprecated, removed by `api-alignment-closing-sweep` (authorization is decided at the gateway):
+`RequireService`, `RequireAdmin`, `Allows`, `AllowsTenant`, `Identity.IsAdmin` and the
+`internalauth` package.

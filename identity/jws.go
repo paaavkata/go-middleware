@@ -28,6 +28,7 @@ type claims struct {
 	Roles     []string `json:"roles"`
 	IsAdmin   bool     `json:"is_admin"`
 	Plan      string   `json:"plan"`
+	Scope     string   `json:"scope,omitempty"`
 	IAT       int64    `json:"iat"`
 	EXP       int64    `json:"exp"`
 	KID       string   `json:"kid"`

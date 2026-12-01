@@ -327,7 +327,7 @@ func TestServicePrincipalEnforce(t *testing.T) {
 	pinGuard := Require("files.pin")
 
 	res, reg := run(t, "PUT", "/v1/pin", map[string]string{"Authorization": "Bearer " + pin, "X-App-Id": "scantinel", "X-User-Id": "42"}, pinGuard)
-	if res.code != 204 || res.id.Service != "finding-service" || res.id.IsAdmin || res.hdr.Get("X-User-Id") != "" || count(reg, "service") != 1 {
+	if res.code != 204 || res.id.Service != "finding-service" || res.id.IsAdmin || res.hdr.Get("X-User-Id") != "42" || count(reg, "service") != 1 {
 		t.Fatalf("pin with tag: code=%d id=%+v hdr=%v", res.code, res.id, res.hdr)
 	}
 	if res, _ = run(t, "PUT", "/v1/pin", map[string]string{"Authorization": "Bearer " + write, "X-App-Id": "fileconvert"}, pinGuard); res.code != 403 {
@@ -380,7 +380,7 @@ func TestBridge(t *testing.T) {
 		t.Setenv("INTERNAL_TOKEN_JOBS", "jobs-secret")
 		res, reg := run(t, "GET", "/internal/v1/x", map[string]string{"X-Internal-Token": "jobs-secret", "X-App-Id": "scantinel", "X-User-Id": "5"}, RequireService("internal.call"))
 		if accept == "" {
-			if res.code != 204 || res.id.Kind != KindBridge || res.id.Service != "bridge" || res.hdr.Get("X-User-Id") != "" || count(reg, "bridge") != 1 {
+			if res.code != 204 || res.id.Kind != KindBridge || res.id.Service != "bridge" || res.hdr.Get("X-User-Id") != "5" || count(reg, "bridge") != 1 {
 				t.Fatalf("bridge on: code=%d id=%+v", res.code, res.id)
 			}
 		} else if res.code != 401 || count(reg, "bridge") != 0 {
@@ -449,5 +449,102 @@ func TestTokenSource(t *testing.T) {
 	_, _ = long.Token(t.Context())
 	if calls.Load()-before != 2 {
 		t.Fatalf("MinValidity 2h with 1h tokens must refetch every time, got %d fetches", calls.Load()-before)
+	}
+}
+
+// scopeOf serves one request and returns Caller, Scope and OwnerFilter as a handler sees them.
+func scopeOf(t *testing.T, hdr map[string]string) (CallerKind, ScopeKind, Filter, int, http.Header) {
+	t.Helper()
+	e := echo.New()
+	e.Use(Middleware(Config{Service: "file-service", Registerer: prometheus.NewRegistry()}))
+	var k CallerKind
+	var s ScopeKind
+	var f Filter
+	var h http.Header
+	e.GET("/v1/x", func(c echo.Context) error {
+		k, s, f, h = Caller(c), Scope(c), OwnerFilter(c), c.Request().Header.Clone()
+		return c.NoContent(http.StatusNoContent)
+	})
+	req := httptest.NewRequest("GET", "/v1/x", nil)
+	for n, v := range hdr {
+		req.Header.Set(n, v)
+	}
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	return k, s, f, rec.Code, h
+}
+
+func TestScopeHelpers(t *testing.T) {
+	r := newRealm(t)
+	exp := time.Now().Add(time.Hour)
+	tok := "Bearer " + r.mint(r.key, "file-service", exp, "finding-service", "tenant.scantinel")
+	gw := func(user, scope string, extra map[string]string) map[string]string {
+		c := gwClaims(user, false)
+		c.Scope = scope
+		h := plainHeaders(c)
+		h[Header] = sign(c, "k1", key1)
+		for k, v := range extra {
+			h[k] = v
+		}
+		return h
+	}
+	svc := func(extra map[string]string) map[string]string {
+		h := map[string]string{"Authorization": tok, "X-App-Id": "scantinel"}
+		for k, v := range extra {
+			h[k] = v
+		}
+		return h
+	}
+	own42, any42 := Filter{UserID: "42"}, Filter{All: true}
+	tests := []struct {
+		name   string
+		mode   string
+		hdr    map[string]string
+		code   int
+		caller CallerKind
+		scope  ScopeKind
+		filter Filter
+		hScope string
+	}{
+		{"gateway claim own", "enforce", gw("42", "own", nil), 204, CallerUser, ScopeOwn, own42, "own"},
+		{"gateway claim any", "enforce", gw("42", "any", nil), 204, CallerUser, ScopeAny, any42, "any"},
+		{"gateway claim absent", "enforce", gw("42", "", nil), 204, CallerUser, ScopeOwn, own42, ""},
+		{"gateway claim unknown", "enforce", gw("42", "team", nil), 204, CallerUser, ScopeOwn, own42, "team"},
+		{"gateway client header overridden", "enforce", gw("42", "own", map[string]string{"X-Auth-Scope": "any"}), 204, CallerUser, ScopeOwn, own42, "own"},
+		{"gateway client header dropped when claim absent", "enforce", gw("42", "", map[string]string{"X-Auth-Scope": "any"}), 204, CallerUser, ScopeOwn, own42, ""},
+		{"gateway anonymous", "enforce", gw("", "", map[string]string{"X-Auth-Scope": "any"}), 204, CallerAnonymous, ScopeOwn, Filter{}, ""},
+		{"shadow header as sent", "shadow", gw("42", "own", map[string]string{"X-Auth-Scope": "any"}), 204, CallerUser, ScopeAny, any42, "any"},
+		{"shadow no header", "shadow", gw("42", "", nil), 204, CallerUser, ScopeOwn, own42, ""},
+		{"service with user and own", "enforce", svc(map[string]string{"X-User-Id": "7", "X-Auth-Scope": "own"}), 204, CallerService, ScopeOwn, Filter{UserID: "7"}, "own"},
+		{"service no scope", "enforce", svc(nil), 204, CallerService, ScopeAny, any42, ""},
+		{"service no scope with user", "enforce", svc(map[string]string{"X-User-Id": "7"}), 204, CallerService, ScopeAny, any42, ""},
+		{"service unknown scope", "enforce", svc(map[string]string{"X-Auth-Scope": "team"}), 204, CallerService, ScopeOwn, Filter{}, "team"},
+		{"service X-Is-Admin rejected", "enforce", svc(map[string]string{"X-Is-Admin": "true"}), 400, "", "", Filter{}, ""},
+		{"service shadow", "shadow", svc(map[string]string{"X-User-Id": "7", "X-Auth-Scope": "own"}), 204, CallerService, ScopeOwn, Filter{UserID: "7"}, "own"},
+		{"unauthenticated enforce", "enforce", map[string]string{"X-Auth-Scope": "any", "X-User-Id": "7"}, 401, "", "", Filter{}, ""},
+		{"unauthenticated shadow", "shadow", map[string]string{"X-Auth-Scope": "any"}, 204, CallerAnonymous, ScopeAny, Filter{}, "any"},
+		{"mode off user headers", "off", map[string]string{"X-User-Id": "7"}, 204, CallerUser, ScopeOwn, Filter{UserID: "7"}, ""},
+		{"mode off anonymous", "off", nil, 204, CallerAnonymous, ScopeOwn, Filter{}, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setService(t, tc.mode, r)
+			k, s, f, code, h := scopeOf(t, tc.hdr)
+			if code != tc.code {
+				t.Fatalf("code %d, want %d", code, tc.code)
+			}
+			if code != 204 {
+				return
+			}
+			if k != tc.caller || s != tc.scope || f != tc.filter || h.Get("X-Auth-Scope") != tc.hScope {
+				t.Fatalf("got caller=%s scope=%s filter=%+v header=%q", k, s, f, h.Get("X-Auth-Scope"))
+			}
+		})
+	}
+	// Bridge caller behaves like a service principal.
+	setKeys(t, "enforce")
+	t.Setenv("INTERNAL_TOKEN_JOBS", "jobs-secret")
+	if k, s, f, code, _ := scopeOf(t, map[string]string{"X-Internal-Token": "jobs-secret"}); code != 204 || k != CallerService || s != ScopeAny || !f.All {
+		t.Fatalf("bridge: %d %s %s %+v", code, k, s, f)
 	}
 }

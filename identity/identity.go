@@ -38,12 +38,14 @@ const (
 // Identity is the verified caller. The zero value (Kind "") means nothing was
 // verified (mode off, or a missing/invalid credential in shadow mode).
 type Identity struct {
-	Kind      Kind
-	AppID     string
-	UserID    int64
-	UserUID   string
-	Email     string
-	Roles     []string
+	Kind    Kind
+	AppID   string
+	UserID  int64
+	UserUID string
+	Email   string
+	Roles   []string
+	//
+	// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
 	IsAdmin   bool // always false for service and bridge principals
 	Plan      string
 	Service   string   // principal name (client id or "bridge")
@@ -62,6 +64,8 @@ func From(c echo.Context) Identity {
 // IsService reports whether the caller is a service or bridge principal.
 func (i Identity) IsService() bool { return i.Kind == KindService || i.Kind == KindBridge }
 
+// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
+//
 // Allows reports whether the caller holds tag: an admin user always does, a
 // service principal when tag is among its Tags.
 func (i Identity) Allows(tag string) bool {
@@ -76,6 +80,8 @@ func (i Identity) Allows(tag string) bool {
 	return false
 }
 
+// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
+//
 // AllowsTenant reports whether a service principal may act in app (tag
 // tenant.<app> or tenant.*).
 func (i Identity) AllowsTenant(app string) bool {
@@ -116,6 +122,8 @@ func gate(ok func(Identity) (int, string)) echo.MiddlewareFunc {
 	}
 }
 
+// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
+//
 // RequireAdmin allows only an admin user (enforce mode only).
 func RequireAdmin() echo.MiddlewareFunc {
 	return gate(func(i Identity) (int, string) {
@@ -142,6 +150,8 @@ func Require(tag string) echo.MiddlewareFunc {
 	})
 }
 
+// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
+//
 // RequireService allows only a service or bridge principal holding tag
 // (enforce mode only). Used on /internal/v1 groups with "internal.call".
 func RequireService(tag string) echo.MiddlewareFunc {
@@ -154,4 +164,71 @@ func RequireService(tag string) echo.MiddlewareFunc {
 		}
 		return 0, ""
 	})
+}
+
+// ScopeKind is how much of a resource collection the caller may see.
+type ScopeKind string
+
+const (
+	ScopeOwn ScopeKind = "own"
+	ScopeAny ScopeKind = "any"
+)
+
+// CallerKind classifies the caller for owner filtering.
+type CallerKind string
+
+const (
+	CallerUser      CallerKind = "user"
+	CallerService   CallerKind = "service"
+	CallerAnonymous CallerKind = "anonymous"
+)
+
+// Filter is the owner restriction a service applies to its queries: All means
+// no restriction, else only rows of UserID (empty UserID matches nobody).
+type Filter struct {
+	All    bool
+	UserID string
+}
+
+// Caller returns the kind of caller. Without a verified identity (mode off or
+// shadow) it is read from the plain headers: a user id means user.
+func Caller(c echo.Context) CallerKind {
+	switch From(c).Kind {
+	case KindUser:
+		return CallerUser
+	case KindService, KindBridge:
+		return CallerService
+	case KindAnonymous:
+		return CallerAnonymous
+	}
+	if c.Request().Header.Get(hUserID) != "" {
+		return CallerUser
+	}
+	return CallerAnonymous
+}
+
+// Scope returns the caller's scope from X-Auth-Scope (rewritten from the signed
+// claim in enforce mode). A service principal without the header gets any;
+// everyone else, and any unknown value, gets own.
+func Scope(c echo.Context) ScopeKind {
+	v := c.Request().Header.Get(hScope)
+	if v == "" && Caller(c) == CallerService {
+		return ScopeAny
+	}
+	if v == string(ScopeAny) {
+		return ScopeAny
+	}
+	return ScopeOwn
+}
+
+// OwnerFilter returns the owner restriction for the request: All for scope
+// any, the verified X-User-Id for scope own, nothing for an anonymous caller.
+func OwnerFilter(c echo.Context) Filter {
+	if Caller(c) == CallerAnonymous {
+		return Filter{}
+	}
+	if Scope(c) == ScopeAny {
+		return Filter{All: true}
+	}
+	return Filter{UserID: c.Request().Header.Get(hUserID)}
 }
