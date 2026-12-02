@@ -32,6 +32,10 @@ type JWKS struct {
 	url    string
 	client *http.Client
 
+	// refreshMu serializes refetches: callers that miss while a fetch is in
+	// flight wait for it instead of failing inside the cooldown window.
+	refreshMu sync.Mutex
+
 	mu          sync.RWMutex
 	keys        map[string]*rsa.PublicKey
 	lastAttempt time.Time
@@ -52,12 +56,17 @@ func (j *JWKS) Key(kid string) (*rsa.PublicKey, error) {
 	if key != nil && time.Since(ok) <= jwksMaxAge {
 		return key, nil
 	}
-	if time.Since(last) >= jwksRefetchCooldown {
+	j.refreshMu.Lock()
+	j.mu.RLock()
+	key, last, ok = j.keys[kid], j.lastAttempt, j.lastSuccess
+	j.mu.RUnlock()
+	if (key == nil || time.Since(ok) > jwksMaxAge) && time.Since(last) >= jwksRefetchCooldown {
 		_ = j.refresh() // failure keeps last-good keys
 		j.mu.RLock()
 		key = j.keys[kid]
 		j.mu.RUnlock()
 	}
+	j.refreshMu.Unlock()
 	if key == nil {
 		return nil, fmt.Errorf("no JWKS key for kid %q", kid)
 	}
