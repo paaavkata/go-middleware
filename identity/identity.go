@@ -1,7 +1,6 @@
 // Package identity verifies who a request comes from: the Traefik gateway
 // (signed X-Gateway-Identity assertion), a service principal (Keycloak
-// client-credentials bearer from the operator realm), or, during the
-// transition, the phase-6 bridge credential (X-Internal-Token).
+// client-credentials bearer from the operator realm).
 //
 // Register Middleware once on the Echo instance. GATEWAY_IDENTITY_MODE selects
 // off (default, no-op), shadow (verify, compare with the plain headers, count,
@@ -11,7 +10,6 @@
 package identity
 
 import (
-	"net/http"
 	"os"
 	"strings"
 
@@ -25,7 +23,6 @@ const (
 	KindAnonymous Kind = "anonymous"
 	KindUser      Kind = "user"
 	KindService   Kind = "service"
-	KindBridge    Kind = "bridge"
 )
 
 // Mode values of GATEWAY_IDENTITY_MODE.
@@ -38,17 +35,14 @@ const (
 // Identity is the verified caller. The zero value (Kind "") means nothing was
 // verified (mode off, or a missing/invalid credential in shadow mode).
 type Identity struct {
-	Kind    Kind
-	AppID   string
-	UserID  int64
-	UserUID string
-	Email   string
-	Roles   []string
-	//
-	// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
-	IsAdmin   bool // always false for service and bridge principals
+	Kind      Kind
+	AppID     string
+	UserID    int64
+	UserUID   string
+	Email     string
+	Roles     []string
 	Plan      string
-	Service   string   // principal name (client id or "bridge")
+	Service   string   // principal name (client id)
 	Tags      []string // permission tags of a service principal
 	RequestID string
 }
@@ -61,31 +55,18 @@ func From(c echo.Context) Identity {
 	return v
 }
 
-// IsService reports whether the caller is a service or bridge principal.
-func (i Identity) IsService() bool { return i.Kind == KindService || i.Kind == KindBridge }
+// IsService reports whether the caller is a service principal.
+func (i Identity) IsService() bool { return i.Kind == KindService }
 
-// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
-//
-// Allows reports whether the caller holds tag: an admin user always does, a
-// service principal when tag is among its Tags.
-func (i Identity) Allows(tag string) bool {
-	if i.IsAdmin {
-		return true
-	}
+// allowsTenant reports whether a service principal may act in app (tag
+// tenant.<app> or tenant.*).
+func (i Identity) allowsTenant(app string) bool {
 	for _, t := range i.Tags {
-		if t == tag {
+		if t == "tenant.*" || t == "tenant."+app {
 			return true
 		}
 	}
 	return false
-}
-
-// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
-//
-// AllowsTenant reports whether a service principal may act in app (tag
-// tenant.<app> or tenant.*).
-func (i Identity) AllowsTenant(app string) bool {
-	return i.Allows("tenant.*") || i.Allows("tenant."+app)
 }
 
 // Mode returns the effective GATEWAY_IDENTITY_MODE (off when unset or unknown).
@@ -103,67 +84,6 @@ func Enforced() bool { return Mode() == ModeEnforce }
 
 func deny(c echo.Context, status int, msg string) error {
 	return c.JSON(status, map[string]string{"status": "error", "message": msg})
-}
-
-// gate builds a route guard that is active in enforce mode only; in shadow and
-// off it passes every request so a route can be annotated before enforcement.
-func gate(ok func(Identity) (int, string)) echo.MiddlewareFunc {
-	enforce := Enforced()
-	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
-			if !enforce {
-				return next(c)
-			}
-			if status, msg := ok(From(c)); status != 0 {
-				return deny(c, status, msg)
-			}
-			return next(c)
-		}
-	}
-}
-
-// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
-//
-// RequireAdmin allows only an admin user (enforce mode only).
-func RequireAdmin() echo.MiddlewareFunc {
-	return gate(func(i Identity) (int, string) {
-		switch {
-		case i.Kind == "":
-			return http.StatusUnauthorized, "gateway identity required"
-		case i.Kind != KindUser || !i.IsAdmin:
-			return http.StatusForbidden, "admin required"
-		}
-		return 0, ""
-	})
-}
-
-// Require allows an admin user or a principal holding tag (enforce mode only).
-func Require(tag string) echo.MiddlewareFunc {
-	return gate(func(i Identity) (int, string) {
-		switch {
-		case i.Kind == "" || i.Kind == KindAnonymous:
-			return http.StatusUnauthorized, "gateway identity required"
-		case !i.Allows(tag):
-			return http.StatusForbidden, "insufficient permissions"
-		}
-		return 0, ""
-	})
-}
-
-// Deprecated: removed by api-alignment-closing-sweep; authorization is decided at the gateway.
-//
-// RequireService allows only a service or bridge principal holding tag
-// (enforce mode only). Used on /internal/v1 groups with "internal.call".
-func RequireService(tag string) echo.MiddlewareFunc {
-	return gate(func(i Identity) (int, string) {
-		switch {
-		case !i.IsService():
-			return http.StatusUnauthorized, "service credential required"
-		case !i.Allows(tag):
-			return http.StatusForbidden, "insufficient permissions"
-		}
-		return 0, ""
-	})
 }
 
 // ScopeKind is how much of a resource collection the caller may see.
@@ -196,7 +116,7 @@ func Caller(c echo.Context) CallerKind {
 	switch From(c).Kind {
 	case KindUser:
 		return CallerUser
-	case KindService, KindBridge:
+	case KindService:
 		return CallerService
 	case KindAnonymous:
 		return CallerAnonymous
@@ -208,12 +128,9 @@ func Caller(c echo.Context) CallerKind {
 }
 
 // Scope returns the caller's scope from X-Auth-Scope (rewritten from the signed
-// claim in enforce mode). A bridge caller always gets any; a service principal without the header gets any;
+// claim in enforce mode). A service principal without the header gets any;
 // everyone else, and any unknown value, gets own.
 func Scope(c echo.Context) ScopeKind {
-	if From(c).Kind == KindBridge {
-		return ScopeAny
-	}
 	v := c.Request().Header.Get(hScope)
 	if v == "" && Caller(c) == CallerService {
 		return ScopeAny

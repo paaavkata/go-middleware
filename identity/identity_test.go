@@ -39,9 +39,9 @@ func sign(c claims, kid string, key []byte) string {
 }
 
 // gwClaims are the claims the gateway signs for GET /api/file/v1/x.
-func gwClaims(user string, admin bool) claims {
+func gwClaims(user string) claims {
 	now := time.Now().Unix()
-	return claims{AppID: "fileconvert", UserID: user, UserUID: "uid-" + user, Roles: []string{"user"}, IsAdmin: admin,
+	return claims{AppID: "fileconvert", UserID: user, UserUID: "uid-" + user, Roles: []string{"user"},
 		Plan: "pro", IAT: now, EXP: now + 60, KID: "k1", RequestID: "rid", Method: "GET",
 		PathHash: pathHash("GET", "/api/file/v1/x")}
 }
@@ -50,9 +50,6 @@ func gwClaims(user string, admin bool) claims {
 func plainHeaders(c claims) map[string]string {
 	h := map[string]string{"X-App-Id": c.AppID, "X-User-Id": c.UserID, "X-User-Uid": c.UserUID,
 		"X-User-Roles": strings.Join(c.Roles, ","), "X-User-Plan": c.Plan, "X-Forwarded-Prefix": "/api/file"}
-	if c.IsAdmin {
-		h["X-Is-Admin"] = "true"
-	}
 	return h
 }
 
@@ -60,12 +57,7 @@ func setKeys(t *testing.T, mode string) {
 	t.Setenv("GATEWAY_IDENTITY_MODE", mode)
 	t.Setenv("GATEWAY_IDENTITY_KEYS", "k1:"+b64(key1))
 	t.Setenv("GATEWAY_IDENTITY_KEYS_PREVIOUS", "k0:"+b64(key0))
-	t.Setenv("IDENTITY_ACCEPT_BRIDGE", "")
 	t.Setenv("IDENTITY_SERVICE_JWKS_URL", "")
-	t.Setenv("INTERNAL_TOKEN_PLATFORM", "")
-	t.Setenv("INTERNAL_TOKEN_JOBS", "")
-	t.Setenv("INTERNAL_TOKEN_GATEWAY", "")
-	t.Setenv("INTERNAL_TOKEN_FRONTEND", "")
 }
 
 type result struct {
@@ -106,16 +98,11 @@ func count(reg *prometheus.Registry, result string) float64 {
 	return testutil.ToFloat64(cv.WithLabelValues("file-service", result))
 }
 
-func TestAllows(t *testing.T) {
-	admin := Identity{Kind: KindUser, IsAdmin: true}
+func TestAllowsTenant(t *testing.T) {
 	svc := Identity{Kind: KindService, Tags: []string{"files.pin", "tenant.scantinel"}}
-	bare := Identity{Kind: KindService, Tags: []string{"files.write"}}
-	if !admin.Allows("files.pin") || !svc.Allows("files.pin") || bare.Allows("files.pin") {
-		t.Fatal("Allows: admin and tagged service allowed, untagged service denied")
-	}
-	if !svc.AllowsTenant("scantinel") || svc.AllowsTenant("fileconvert") ||
-		!(Identity{Tags: []string{"tenant.*"}}).AllowsTenant("fileconvert") {
-		t.Fatal("AllowsTenant")
+	if !svc.allowsTenant("scantinel") || svc.allowsTenant("fileconvert") ||
+		!(Identity{Tags: []string{"tenant.*"}}).allowsTenant("fileconvert") {
+		t.Fatal("allowsTenant")
 	}
 }
 
@@ -132,7 +119,7 @@ func TestVerifyAssertion(t *testing.T) {
 		return r
 	}
 	now := time.Now()
-	good := gwClaims("42", false)
+	good := gwClaims("42")
 	expired := good
 	expired.EXP = now.Add(-31 * time.Second).Unix()
 	inLeeway := good
@@ -169,7 +156,7 @@ func TestVerifyAssertion(t *testing.T) {
 
 func TestShadow(t *testing.T) {
 	setKeys(t, "shadow")
-	c := gwClaims("42", false)
+	c := gwClaims("42")
 	hdr := plainHeaders(c)
 	hdr[Header] = sign(c, "k1", key1)
 
@@ -177,12 +164,12 @@ func TestShadow(t *testing.T) {
 	if res.code != 204 || count(reg, "ok") != 1 || res.id.Kind != KindUser || res.id.UserID != 42 {
 		t.Fatalf("agreement: code=%d ok=%v id=%+v", res.code, count(reg, "ok"), res.id)
 	}
-	hdr["X-Is-Admin"] = "true"
+	hdr["X-User-Plan"] = "free"
 	res, reg = run(t, "GET", "/v1/x", hdr)
-	if res.code != 204 || count(reg, "mismatch") != 1 || res.hdr.Get("X-Is-Admin") != "true" {
+	if res.code != 204 || count(reg, "mismatch") != 1 || res.hdr.Get("X-User-Plan") != "free" {
 		t.Fatalf("mismatch must be served unchanged and counted: code=%d", res.code)
 	}
-	delete(hdr, "X-Is-Admin")
+	hdr["X-User-Plan"] = c.Plan
 	hdr[Header] = sign(c, "k1", key0)
 	res, reg = run(t, "GET", "/v1/x", hdr)
 	if res.code != 204 || count(reg, "invalid") != 1 {
@@ -197,24 +184,23 @@ func TestShadow(t *testing.T) {
 
 func TestEnforce(t *testing.T) {
 	setKeys(t, "enforce")
-	c := gwClaims("42", false)
+	c := gwClaims("42")
 	hdr := plainHeaders(c)
 	hdr[Header] = sign(c, "k1", key1)
 	// Forged extras the gateway did not assert are overwritten or removed.
-	hdr["X-Is-Admin"] = "true"
 	hdr["X-User-Email"] = "evil@example.com"
 	hdr["X-User-Id"] = "1"
 	res, reg := run(t, "GET", "/v1/x", hdr)
 	if res.code != 204 || count(reg, "ok") != 1 {
 		t.Fatalf("valid: code=%d %s", res.code, res.body)
 	}
-	if res.hdr.Get("X-User-Id") != "42" || res.hdr.Get("X-Is-Admin") != "" || res.hdr.Get("X-User-Email") != "" ||
+	if res.hdr.Get("X-User-Id") != "42" || res.hdr.Get("X-User-Email") != "" ||
 		res.hdr.Get("X-App-Id") != "fileconvert" || res.hdr.Get("X-User-Plan") != "pro" {
 		t.Fatalf("headers not rewritten from claims: %v", res.hdr)
 	}
 
 	// Anonymous assertion: user headers deleted, app kept.
-	anon := gwClaims("", false)
+	anon := gwClaims("")
 	anon.UserUID, anon.Roles, anon.Plan = "", nil, ""
 	res, _ = run(t, "GET", "/v1/x", map[string]string{Header: sign(anon, "k1", key1), "X-User-Id": "7", "X-Forwarded-Prefix": "/api/file"})
 	if res.code != 204 || res.hdr.Get("X-User-Id") != "" || res.id.Kind != KindAnonymous {
@@ -222,7 +208,7 @@ func TestEnforce(t *testing.T) {
 	}
 
 	// No credential: 401 with the spec body.
-	res, reg = run(t, "GET", "/v1/x", map[string]string{"X-App-Id": "fileconvert", "X-Is-Admin": "true"})
+	res, reg = run(t, "GET", "/v1/x", map[string]string{"X-App-Id": "fileconvert"})
 	if res.code != 401 || !strings.Contains(res.body, `"message":"gateway identity required"`) || count(reg, "missing") != 1 {
 		t.Fatalf("missing: code=%d body=%s", res.code, res.body)
 	}
@@ -324,42 +310,18 @@ func TestServicePrincipalEnforce(t *testing.T) {
 	exp := time.Now().Add(time.Hour)
 	pin := r.mint(r.key, "file-service", exp, "finding-service", "files.pin", "files.write", "tenant.scantinel")
 	write := r.mint(r.key, "file-service", exp, "job-wrapper", "files.write", "tenant.fileconvert")
-	pinGuard := Require("files.pin")
 
-	res, reg := run(t, "PUT", "/v1/pin", map[string]string{"Authorization": "Bearer " + pin, "X-App-Id": "scantinel", "X-User-Id": "42"}, pinGuard)
-	if res.code != 204 || res.id.Service != "finding-service" || res.id.IsAdmin || res.hdr.Get("X-User-Id") != "42" || count(reg, "service") != 1 {
-		t.Fatalf("pin with tag: code=%d id=%+v hdr=%v", res.code, res.id, res.hdr)
-	}
-	if res, _ = run(t, "PUT", "/v1/pin", map[string]string{"Authorization": "Bearer " + write, "X-App-Id": "fileconvert"}, pinGuard); res.code != 403 {
-		t.Fatalf("pin without tag: %d", res.code)
+	res, reg := run(t, "PUT", "/v1/pin", map[string]string{"Authorization": "Bearer " + pin, "X-App-Id": "scantinel", "X-User-Id": "42"})
+	if res.code != 204 || res.id.Service != "finding-service" || res.hdr.Get("X-User-Id") != "42" || count(reg, "service") != 1 {
+		t.Fatalf("service principal: code=%d id=%+v hdr=%v", res.code, res.id, res.hdr)
 	}
 	if res, _ = run(t, "PUT", "/v1/pin", map[string]string{"Authorization": "Bearer " + write, "X-App-Id": "scantinel"}); res.code != 403 || !strings.Contains(res.body, "tenant_not_allowed") {
 		t.Fatalf("tenant: %d %s", res.code, res.body)
-	}
-	if res, _ = run(t, "PUT", "/v1/pin", map[string]string{"Authorization": "Bearer " + pin, "X-App-Id": "scantinel", "X-Is-Admin": "true"}); res.code != 400 || !strings.Contains(res.body, "impersonation_header") {
-		t.Fatalf("impersonation: %d %s", res.code, res.body)
 	}
 	// Wrong audience is treated as no credential.
 	wrongAud := r.mint(r.key, "finding-service", exp, "agent-service", "tenant.*")
 	if res, _ = run(t, "GET", "/v1/x", map[string]string{"Authorization": "Bearer " + wrongAud}); res.code != 401 {
 		t.Fatalf("wrong aud: %d", res.code)
-	}
-	// Internal routes: service principal with internal.call only.
-	internal := RequireService("internal.call")
-	call := r.mint(r.key, "file-service", exp, "agent-service", "internal.call", "tenant.*")
-	if res, _ = run(t, "GET", "/internal/v1/x", map[string]string{"Authorization": "Bearer " + call}, internal); res.code != 204 {
-		t.Fatalf("internal with tag: %d", res.code)
-	}
-	if res, _ = run(t, "GET", "/internal/v1/x", map[string]string{"Authorization": "Bearer " + pin, "X-App-Id": "scantinel"}, internal); res.code != 403 {
-		t.Fatalf("internal without tag: %d", res.code)
-	}
-	c := gwClaims("42", true)
-	h := plainHeaders(c)
-	h[Header] = sign(c, "k1", key1)
-	c.PathHash = pathHash("GET", "/api/file/internal/v1/x")
-	h[Header] = sign(c, "k1", key1)
-	if res, _ = run(t, "GET", "/internal/v1/x", h, internal); res.code != 401 {
-		t.Fatalf("internal from an admin user: %d", res.code)
 	}
 }
 
@@ -367,30 +329,18 @@ func TestServicePrincipalShadowChangesNothing(t *testing.T) {
 	r := newRealm(t)
 	setService(t, "shadow", r)
 	tok := r.mint(r.key, "file-service", time.Now().Add(time.Hour), "cms-service", "files.write", "tenant.*")
-	res, reg := run(t, "PUT", "/v1/pin", map[string]string{"Authorization": "Bearer " + tok, "X-Is-Admin": "true"}, Require("files.pin"))
-	if res.code != 204 || res.hdr.Get("X-Is-Admin") != "true" || count(reg, "service") != 1 {
+	res, reg := run(t, "PUT", "/v1/pin", map[string]string{"Authorization": "Bearer " + tok, "X-App-Id": "scantinel", "X-User-Email": "a@b.c"})
+	if res.code != 204 || res.hdr.Get("X-User-Email") != "a@b.c" || count(reg, "service") != 1 {
 		t.Fatalf("shadow: code=%d", res.code)
 	}
 }
 
-func TestBridge(t *testing.T) {
-	for _, accept := range []string{"", "false"} {
-		setKeys(t, "enforce")
-		t.Setenv("IDENTITY_ACCEPT_BRIDGE", accept)
-		t.Setenv("INTERNAL_TOKEN_JOBS", "jobs-secret")
-		res, reg := run(t, "GET", "/internal/v1/x", map[string]string{"X-Internal-Token": "jobs-secret", "X-App-Id": "scantinel", "X-User-Id": "5"}, RequireService("internal.call"))
-		if accept == "" {
-			if res.code != 204 || res.id.Kind != KindBridge || res.id.Service != "bridge" || res.hdr.Get("X-User-Id") != "" || count(reg, "bridge") != 1 {
-				t.Fatalf("bridge on: code=%d id=%+v", res.code, res.id)
-			}
-		} else if res.code != 401 || count(reg, "bridge") != 0 {
-			t.Fatalf("bridge off: code=%d", res.code)
-		}
-	}
+// X-Internal-Token is not a credential.
+func TestInternalTokenRejected(t *testing.T) {
 	setKeys(t, "enforce")
 	t.Setenv("INTERNAL_TOKEN_JOBS", "jobs-secret")
-	if res, _ := run(t, "GET", "/x", map[string]string{"X-Internal-Token": "wrong"}); res.code != 401 {
-		t.Fatalf("wrong bridge token: %d", res.code)
+	if res, reg := run(t, "GET", "/v1/x", map[string]string{"X-Internal-Token": "jobs-secret"}); res.code != 401 || count(reg, "missing") != 1 {
+		t.Fatalf("internal token: %d", res.code)
 	}
 }
 
@@ -479,7 +429,7 @@ func TestScopeHelpers(t *testing.T) {
 	exp := time.Now().Add(time.Hour)
 	tok := "Bearer " + r.mint(r.key, "file-service", exp, "finding-service", "tenant.scantinel")
 	gw := func(user, scope string, extra map[string]string) map[string]string {
-		c := gwClaims(user, false)
+		c := gwClaims(user)
 		c.Scope = scope
 		h := plainHeaders(c)
 		h[Header] = sign(c, "k1", key1)
@@ -519,7 +469,6 @@ func TestScopeHelpers(t *testing.T) {
 		{"service no scope", "enforce", svc(nil), 204, CallerService, ScopeAny, any42, ""},
 		{"service no scope with user", "enforce", svc(map[string]string{"X-User-Id": "7"}), 204, CallerService, ScopeAny, any42, ""},
 		{"service unknown scope", "enforce", svc(map[string]string{"X-Auth-Scope": "team"}), 204, CallerService, ScopeOwn, Filter{}, "team"},
-		{"service X-Is-Admin rejected", "enforce", svc(map[string]string{"X-Is-Admin": "true"}), 400, "", "", Filter{}, ""},
 		{"service shadow", "shadow", svc(map[string]string{"X-User-Id": "7", "X-Auth-Scope": "own"}), 204, CallerService, ScopeOwn, Filter{UserID: "7"}, "own"},
 		{"unauthenticated enforce", "enforce", map[string]string{"X-Auth-Scope": "any", "X-User-Id": "7"}, 401, "", "", Filter{}, ""},
 		{"unauthenticated shadow", "shadow", map[string]string{"X-Auth-Scope": "any"}, 204, CallerAnonymous, ScopeAny, Filter{}, "any"},
@@ -540,11 +489,5 @@ func TestScopeHelpers(t *testing.T) {
 				t.Fatalf("got caller=%s scope=%s filter=%+v header=%q", k, s, f, h.Get("X-Auth-Scope"))
 			}
 		})
-	}
-	// Bridge caller behaves like a service principal.
-	setKeys(t, "enforce")
-	t.Setenv("INTERNAL_TOKEN_JOBS", "jobs-secret")
-	if k, s, f, code, h := scopeOf(t, map[string]string{"X-Internal-Token": "jobs-secret", "X-User-Id": "5", "X-Auth-Scope": "own"}); code != 204 || k != CallerService || s != ScopeAny || !f.All || h.Get("X-User-Id") != "" || h.Get("X-Auth-Scope") != "" {
-		t.Fatalf("bridge: %d %s %s %+v", code, k, s, f)
 	}
 }

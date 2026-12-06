@@ -5,7 +5,7 @@ A shared library of `labstack/echo/v4` middleware components.
 - Import path: `github.com/paaavkata/go-middleware` (package `gomiddleware`).
 - Latest tag and consumers: see [../README.md](../README.md); each service pins its own version in `go.mod`.
 
-Imported by the Go HTTP services on the platform. The subpackages carry the shared request trust model: `appid` (X-App-Id), `clientip` (gateway-stamped client IP), `internalauth` (deprecated; outbound `X-Internal-Token` transport only) and `identity` (gateway-signed identity and service principals, `GATEWAY_IDENTITY_MODE`). The full model is described in workspace `docs/INTERNAL_TRUST_MODEL.md`.
+Imported by the Go HTTP services on the platform. The subpackages carry the shared request trust model: `appid` (X-App-Id), `clientip` (gateway-stamped client IP) and `identity` (gateway-signed identity and service principals, `GATEWAY_IDENTITY_MODE`). The full model is described in workspace `docs/INTERNAL_TRUST_MODEL.md`.
 
 ## Features
 
@@ -95,23 +95,6 @@ on the public Cloudflare entrypoint, the connection address on the VPN entrypoin
 
 It never reads `X-Forwarded-For`; the leftmost entry of that header is client-chosen.
 
-## `internalauth` subpackage (deprecated, outbound bridge only)
-
-No service uses it as a gate any more: the caller-class checks (`Require`, `RequireGatewayIdentity`,
-`CallerClass`, `INTERNAL_AUTH_ENFORCE`) are removed from every service and authorization is decided
-at the gateway. The package still exists because several services use it as outbound transport for
-callers that have no service principal yet. It is deleted by `api-alignment-closing-sweep`
-(open item, `docs/OWNER_CHECKLIST.md`).
-
-Caller side: `internalauth.Stamp(req)` or `&http.Client{Transport: &internalauth.Transport{}}`
-stamp the caller's class secret from `INTERNAL_TOKEN` (first value of a comma list).
-
-Secrets are SealedSecrets `internal-auth` per namespace (keys = class names) in
-`infra/infra-gitops/platform/`; the gateway class lives only in `gateway-internal-auth` in `infra`
-for Traefik and in the verifier namespaces. The `identity` subpackage below (gateway-signed
-identity and client-credentials tokens) runs next to it. The current mode of each mechanism per
-environment is in workspace `docs/INTERNAL_TRUST_MODEL.md` ("Current modes").
-
 ## `identity` subpackage: gateway-signed identity and service principals
 
 `import "github.com/paaavkata/go-middleware/identity"` (since v0.5.0; `TokenSource.MinValidity` since v0.5.1). One Echo middleware that
@@ -134,8 +117,9 @@ Credentials, checked in this order:
    `iss == IDENTITY_SERVICE_ISSUER`, `aud` contains `IDENTITY_SERVICE_AUDIENCE`. The principal is
    `azp`, its realm roles are the permission tags. Any other bearer counts as absent and logs
    `reason=service_token_rejected`.
-3. `X-Internal-Token` (legacy bridge credential, any class, via `internalauth.Match`) while
-   `IDENTITY_ACCEPT_BRIDGE` is not `false`: principal `bridge` with tags `internal.call`, `tenant.*`.
+
+`X-Internal-Token` is not a credential (the bridge and package `internalauth` were removed in
+v0.7.0 by `api-alignment-closing-sweep`).
 
 Modes (`GATEWAY_IDENTITY_MODE`):
 
@@ -143,16 +127,17 @@ Modes (`GATEWAY_IDENTITY_MODE`):
 |------|-----------|
 | `off` (default) | No-op; bumping the library is inert |
 | `shadow` | Verify, compare the assertion with the plain headers, log `gateway identity result=<..> reason=<..> claim=<..> path=<..>` for anything but agreement, count, always serve unchanged |
-| `enforce` | Valid assertion: rewrite `X-App-Id`, `X-User-Id`, `X-User-Uid`, `X-User-Email`, `X-Is-Admin`, `X-User-Roles`, `X-User-Plan` from the claims (empty claim deletes the header). also `X-Auth-Scope` from the optional `scope` claim (deleted when absent). Service or bridge principal: `X-User-Uid`, `X-User-Email`, `X-Is-Admin`, `X-User-Roles`, `X-User-Plan` deleted, `X-User-Id` and `X-Auth-Scope` kept as sent for service principal tokens (deleted for bridge callers), `X-Is-Admin` answers 400 `impersonation_header`, `X-App-Id` outside the `tenant.<app>`/`tenant.*` tags answers 403 `tenant_not_allowed`. Nothing valid: 401 `{"status":"error","message":"gateway identity required"}` |
+| `enforce` | Valid assertion: rewrite `X-App-Id`, `X-User-Id`, `X-User-Uid`, `X-User-Email`, `X-User-Roles`, `X-User-Plan` from the claims (empty claim deletes the header). also `X-Auth-Scope` from the optional `scope` claim (deleted when absent). Service principal: `X-User-Uid`, `X-User-Email`, `X-User-Roles`, `X-User-Plan` deleted, `X-User-Id` and `X-Auth-Scope` kept as sent, `X-App-Id` outside the `tenant.<app>`/`tenant.*` tags answers 403 `tenant_not_allowed`. Nothing valid: 401 `{"status":"error","message":"gateway identity required"}` |
 
 `OPTIONS` always passes. Health and metrics are served by go-server on the metrics port, outside
 Echo, and are never affected. Metric: `gateway_identity_checks_total{service,result}` with result
-`ok`, `missing`, `invalid`, `mismatch`, `service`, `bridge`.
+`ok`, `missing`, `invalid`, `mismatch`, `service`.
 
-Row filtering: `identity.Scope(c)`, `identity.Caller(c)` and `identity.OwnerFilter(c)` (current tag v0.6.0).
+Row filtering: `identity.Scope(c)`, `identity.Caller(c)` and `identity.OwnerFilter(c)` (since v0.6.0).
 
-Handlers: `identity.From(c)` returns `Identity{Kind user|anonymous|service|bridge, AppID, UserID,
-UserUID, Email, Roles, IsAdmin, Plan, Service, Tags, RequestID}`; `Allows`, `AllowsTenant` and the route guards `RequireAdmin()`, `Require(tag)`, `RequireService(tag)` are deprecated and unused (see the end of this file). `identity.Enforced()` reports the mode.
+Handlers: `identity.From(c)` returns `Identity{Kind user|anonymous|service, AppID, UserID,
+UserUID, Email, Roles, Plan, Service, Tags, RequestID}`. There are no route guards: authorization is
+decided at the gateway. `identity.Enforced()` reports the mode.
 
 Environment:
 
@@ -164,13 +149,12 @@ Environment:
 | `IDENTITY_SERVICE_ISSUER` | `https://auth.internal.cloudfusion.tech/realms/infra` |
 | `IDENTITY_SERVICE_JWKS_URL` | `http://keycloak-service.keycloak.svc:8080/realms/infra/protocol/openid-connect/certs` |
 | `IDENTITY_SERVICE_AUDIENCE` | This service's name, e.g. `file-service` |
-| `IDENTITY_ACCEPT_BRIDGE` | `false` retires the bridge fallback (default accepted) |
 
 Callers (service principals):
 
 ```go
 ts := identity.NewTokenSourceFromEnv("aud:file-service") // IDENTITY_TOKEN_URL, IDENTITY_CLIENT_ID, IDENTITY_CLIENT_SECRET; nil when unset
-client := &http.Client{Transport: &identity.Transport{Base: &internalauth.Transport{}, Source: ts}}
+client := &http.Client{Transport: &identity.Transport{Source: ts}}
 ```
 
 `TokenSource` caches the token until `exp - max(60s, MinValidity)` (k8s-scheduler sets
@@ -182,10 +166,9 @@ conversion-status-service.
 ### Owner scope helpers
 
 The gateway stamps `X-Auth-Scope: own|any` (signed claim `scope`). Shadow and off modes read the
-header as sent. `identity.Caller(c)` returns `CallerUser`, `CallerService` (service principal or
-bridge) or `CallerAnonymous`. `identity.Scope(c)` returns `ScopeOwn` or `ScopeAny`: a missing or
+header as sent. `identity.Caller(c)` returns `CallerUser`, `CallerService` (service principal) or `CallerAnonymous`. `identity.Scope(c)` returns `ScopeOwn` or `ScopeAny`: a missing or
 unknown value is `own`, except for a service principal without the header, which is `any`
-(bridge callers are always `any` with no user; a principal token acts for a user by sending `X-User-Id` and `X-Auth-Scope: own`).
+(a principal token acts for a user by sending `X-User-Id` and `X-Auth-Scope: own`).
 `identity.OwnerFilter(c)` returns `Filter{All, UserID}`: `All` for scope any, the verified
 `X-User-Id` for own, and an empty filter for an anonymous caller (the service applies its own
 anonymous-subject rules). The scope type is named `ScopeKind` because `Scope` is the function.
@@ -204,6 +187,7 @@ func (h *Handler) ListScans(c echo.Context) error {
 }
 ```
 
-Deprecated, removed by `api-alignment-closing-sweep` (authorization is decided at the gateway):
-`RequireService`, `RequireAdmin`, `Allows`, `AllowsTenant`, `Identity.IsAdmin` and the
-`internalauth` package.
+Removed in v0.7.0 by `api-alignment-closing-sweep` (authorization is decided at the gateway):
+package `internalauth`, the `X-Internal-Token` bridge and `IDENTITY_ACCEPT_BRIDGE`, `Require`,
+`RequireService`, `RequireAdmin`, `Allows`, `AllowsTenant`, the admin field and claim, and the
+`impersonation_header` rule.
