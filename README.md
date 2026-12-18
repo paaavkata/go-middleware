@@ -146,7 +146,7 @@ Environment:
 | `GATEWAY_IDENTITY_MODE` | `off`, `shadow`, `enforce` |
 | `GATEWAY_IDENTITY_KEYS` | Active key(s) `kid:base64url[,kid:base64url]` (Secret `gateway-identity-keys`, key `active`) |
 | `GATEWAY_IDENTITY_KEYS_PREVIOUS` | Previous key, same format (key `previous`) |
-| `IDENTITY_SERVICE_ISSUER` | `https://auth.internal.cloudfusion.tech/realms/infra` |
+| `IDENTITY_SERVICE_ISSUER` | `https://auth.internal.stacktixs.com/realms/infra` |
 | `IDENTITY_SERVICE_JWKS_URL` | `http://keycloak-service.keycloak.svc:8080/realms/infra/protocol/openid-connect/certs` |
 | `IDENTITY_SERVICE_AUDIENCE` | This service's name, e.g. `file-service` |
 
